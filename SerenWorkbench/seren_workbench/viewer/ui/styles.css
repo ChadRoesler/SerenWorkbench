@@ -130,11 +130,14 @@
    is the fix that holds for whatever gets a background inside one later.
    Nothing in a card needs to overflow: the toggle focus ring and the hover
    ring sit inside the body padding, and the filter/select controls live in
-   the panel header, not in a card. */
+   the panel header, not in a card.
+   The open card's accent stripe is an INSET shadow, not a border: it used to
+   be border-left: 2px transparent, lit on expand, so a shut card had no left
+   edge at all and read as clipped (Chad, 1 Dec 2026). A full 1px border all
+   round is the suite's .card; the stripe paints inside it. */
 .tool-card {
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-left: 2px solid transparent;
   border-radius: var(--radius);
   margin-bottom: 10px;
   overflow: hidden;
@@ -145,8 +148,7 @@
   box-shadow: 0 0 0 1px rgba(175,219,219,0.10);
 }
 .tool-card.expanded {
-  border-left-color: var(--accent);
-  box-shadow: 0 4px 18px -12px rgba(0,0,0,0.6);
+  box-shadow: inset 2px 0 0 var(--accent), 0 4px 18px -12px rgba(0,0,0,0.6);
 }
 .tool-card .card-head {
   display: flex; align-items: center; gap: 10px;
@@ -160,7 +162,9 @@
   transition: transform 0.15s, color 0.15s;
 }
 .tool-card.expanded .caret { color: var(--accent); transform: rotate(45deg); }
-.tool-card .name { font-family: var(--mono); font-weight: 600; color: var(--text); }
+/* A step below the toolbox title it sits under: mono runs wide, so at full
+   size and 600 a tool's name shouted as loud as its box's. */
+.tool-card .name { font-family: var(--mono); font-weight: 500; font-size: .9em; color: var(--text); }
 .tool-card .src {
   color: var(--text-mute); font-size: 0.82em; font-family: var(--mono);
   margin-left: auto; white-space: nowrap;
@@ -193,14 +197,13 @@
 .state-card {
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-left: 2px solid transparent;
   border-radius: var(--radius);
   margin-bottom: 10px;
-  overflow: hidden;                 /* see .tool-card */
-  transition: border-color 0.15s;
+  overflow: hidden;                 /* see .tool-card, stripe included */
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .state-card:hover { border-color: var(--accent-dim); }
-.state-card.expanded { border-left-color: var(--accent); }
+.state-card.expanded { box-shadow: inset 2px 0 0 var(--accent); }
 .state-card .state-head {
   display: flex; align-items: center; gap: 10px;
   padding: 12px 14px; cursor: pointer; user-select: none;
@@ -211,7 +214,7 @@
   transition: transform 0.15s, color 0.15s;
 }
 .state-card.expanded .state-caret { color: var(--accent); transform: rotate(45deg); }
-.state-card .state-name { font-family: var(--mono); font-weight: 600; color: var(--text); }
+.state-card .state-name { font-family: var(--mono); font-weight: 500; font-size: .9em; color: var(--text); }
 .state-card .state-body {
   display: none; padding: 12px 14px 14px 32px;
   border-top: 1px solid var(--border-soft);
@@ -274,7 +277,8 @@ table.params td.preq  { color: var(--warn); }
 table.params td.pdef  { font-family: var(--mono); color: var(--text-mute); }
 table.params td.pdesc { color: var(--text-soft); }
 /* ── Toolboxes (nested accordions) ───────────────────────────────── */
-.tbox { border: 1px solid var(--border, #2a2f3a); border-radius: 6px; margin: .4rem 0; overflow: hidden; /* see .tool-card */ }
+/* The suite's radius, so the cards inside nest instead of out-rounding it. */
+.tbox { border: 1px solid var(--border, #2a2f3a); border-radius: var(--radius); margin: .4rem 0; overflow: hidden; /* see .tool-card */ }
 .tbox-head {
   display: flex; align-items: center; gap: .5rem;
   padding: .55rem .7rem; cursor: pointer; user-select: none;
