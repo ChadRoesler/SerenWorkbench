@@ -57,6 +57,33 @@ def test_only_from_inside_the_gallery(client, tmp_path):
     assert client.get("/gallery/2026-10-15/.hidden.png").status_code in (400, 404)
 
 
+def test_a_picture_from_elsewhere_in_the_house_is_kept_in_the_gallery(client, tmp_path):
+    """2 Dec 2026: a picture sent in a Symposium chat lives on the desktop,
+    where Memory (here) cannot reach it. Symposium carries the bytes here; the
+    gallery - the one folder Memory's eidetic sources allow - keeps them, and
+    the path comes back for remember(keep=[...])."""
+    import base64
+    import datetime as dt
+    g = tmp_path / "gallery"
+    client.app.state.mcp_config = McpConfig({"make_image": {"gallery": str(g)}}, "(test)")
+    r = client.post("/gallery/keep", json={"name": "pasted 2026-12-02.png", "data": base64.b64encode(PNG).decode(),
+                                           "note": {"from": "symposium", "chat": "abc", "asked": "keep this", "x": "no"}})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    kept = Path(out["path"])
+    assert kept.is_file() and kept.read_bytes() == PNG and kept.parent == g / dt.date.today().isoformat()
+    assert kept.name.endswith("-kept-pasted-2026-12-02.png") and out["day"] == dt.date.today().isoformat()
+    note = json.loads(kept.with_suffix(".json").read_text(encoding="utf-8"))
+    assert note["from"] == "symposium" and note["kept"] is True and "x" not in note
+    assert client.get("/gallery").json()["count"] == 1, "it is in the gallery like any other picture"
+    again = client.post("/gallery/keep", json={"name": "pasted 2026-12-02.png", "data": base64.b64encode(PNG).decode()}).json()
+    assert again["path"] != out["path"], "never over another"
+
+    assert client.post("/gallery/keep", json={"name": "x.txt", "data": base64.b64encode(b"hello").decode()}).status_code == 415
+    assert client.post("/gallery/keep", json={"name": "x.png", "data": "not base64!!"}).status_code == 400
+    assert client.post("/gallery/keep", json={"name": "x.png", "data": ""}).status_code == 400
+
+
 def test_an_empty_gallery_is_an_empty_list(client, tmp_path):
     client.app.state.mcp_config = McpConfig({"make_image": {"gallery": str(tmp_path / "nowhere")}}, "(test)")
     assert client.get("/gallery").json() == {"gallery": str(tmp_path / "nowhere"), "days": [], "count": 0}

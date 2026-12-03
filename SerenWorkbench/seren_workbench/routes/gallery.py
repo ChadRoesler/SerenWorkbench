@@ -19,7 +19,7 @@ import json
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 router = APIRouter(prefix="/gallery", tags=["gallery"])
@@ -76,6 +76,60 @@ async def day(request: Request, day: str):
     return {"day": day, "count": len(pics),
             "pictures": [{"file": p.name, "bytes": p.stat().st_size, "mime": _MIME.get(p.suffix.lower()),
                           "note": _note(p)} for p in pics]}
+
+
+_MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif"))
+KEEP_MAX = 40 * 1024 * 1024
+
+
+def _kind(data: bytes) -> str:
+    """The picture's extension from its first bytes, or "" when it is not one."""
+    for magic, ext in _MAGIC:
+        if data.startswith(magic):
+            return ext
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
+@router.post("/keep")
+async def keep(request: Request, body: dict = Body(...)):
+    """{name, data (base64), note?: {from, chat, asked, why}} - a picture from
+    somewhere else in the house, put in the gallery so a store here can keep
+    it (2 Dec 2026). The gallery is the one folder Memory's eidetic sources
+    allow, and a picture sent in a Symposium chat lived on the person's
+    desktop, where nothing on this box could reach it: Symposium carries the
+    bytes here (through Lodestar and this box's Observatory) and hands back
+    the path, for remember(keep=[...]). Only pictures; they land in today's
+    folder beside a .json note saying where they came from."""
+    import base64
+    import binascii
+    import datetime as dt
+    try:
+        data = base64.b64decode(str(body.get("data") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "data is the picture in base64")
+    if not data:
+        raise HTTPException(400, "no picture sent")
+    if len(data) > KEEP_MAX:
+        raise HTTPException(413, f"a picture kept here is at most {KEEP_MAX // (1024 * 1024)} MB")
+    ext = _kind(data)
+    if not ext:
+        raise HTTPException(415, "only pictures (png, jpeg, gif, webp) go in the gallery")
+    note_in = body.get("note") if isinstance(body.get("note"), dict) else {}
+    stem = re.sub(r"[^a-z0-9]+", "-", Path(str(body.get("name") or "picture")).stem.lower()).strip("-")[:40] or "picture"
+    folder = _gallery(request) / dt.date.today().isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{dt.datetime.now().strftime('%H%M%S')}-kept-{stem}{ext}"
+    n = 2
+    while path.exists():
+        path = folder / f"{dt.datetime.now().strftime('%H%M%S')}-kept-{stem}-{n}{ext}"
+        n += 1
+    path.write_bytes(data)
+    note = {k: str(note_in[k])[:2000] for k in ("from", "chat", "asked", "why") if note_in.get(k)}
+    note.update({"kept": True, "file": path.name, "bytes": len(data), "at": dt.datetime.now().isoformat(timespec="seconds")})
+    path.with_suffix(".json").write_text(json.dumps(note, indent=1), encoding="utf-8")
+    return {"ok": True, "path": str(path), "day": folder.name, "file": path.name, "bytes": len(data)}
 
 
 @router.get("/{day}/{name}")
