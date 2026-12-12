@@ -270,7 +270,7 @@ Two things a remote manifest can't do:
 ## Reloading
 
 | | |
-|---|---|
+| --- | --- |
 | `GET /tools/manifests` | what loaded, what was skipped and why, which files failed to parse |
 | `POST /tools/manifests/reload` | re-read the directory and apply the difference **live** |
 

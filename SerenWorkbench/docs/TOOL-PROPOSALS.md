@@ -57,7 +57,7 @@ Open `/viewer` → **Proposals**. The tab carries a count pip when something
 is waiting, so you find out because it's there, not because you went looking.
 
 | | |
-|---|---|
+| --- | --- |
 | `GET /proposals` | everything, newest first, with a pending count |
 | `GET /proposals/{id}` | one proposal **including the full manifest text** |
 | `POST /proposals/{id}/approve` | install it, **switched off** |

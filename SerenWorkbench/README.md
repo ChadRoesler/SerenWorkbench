@@ -281,7 +281,7 @@ backup:
 ## Endpoints
 
 | | |
-|---|---|
+| --- | --- |
 | `GET /` | service info, tool counts and update status |
 | `GET /health` | liveness |
 | `GET /tools` | every tool with its schema |

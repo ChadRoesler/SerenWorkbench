@@ -21,7 +21,7 @@ you", which is the point.
 ## What a project proposal carries
 
 | | |
-|---|---|
+| --- | --- |
 | `name`, `title` | a slug for the folder, a title for a person |
 | `plan` | Markdown. Rendered for the reviewer, not shown raw. Goal, approach, steps, what done looks like, what is out of scope. |
 | `testing` | Markdown. Where it is tried out and how it is checked. |
@@ -132,7 +132,7 @@ Read the download list twice. It is the step most worth a second look, and
 the effects block says so loudly when there is one.
 
 | | |
-|---|---|
+| --- | --- |
 | `GET /proposals/{id}` | for a project or revision, also `texts` (plan, testing) and `children` |
 | `POST /proposals/{id}/approve` | agree; returns the project's grants and how many needs still wait |
 | `POST /proposals/{id}/reject` | `{"critique": "...", "final": false}` |
