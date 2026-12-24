@@ -25,7 +25,9 @@ _NEED_SCHEMA = {
     "type": "object",
     "description": (
         "A tool or plugin the work will use. {kind: 'tool', manifest, rationale} "
-        "stages a tool proposal exactly like propose_tool; {kind: 'plugin', name, "
+        "stages a tool proposal exactly like propose_tool, and with `revises` set to "
+        "the id of an approved tool proposal it stages a REVISION of that manifest "
+        "(the way to change a tool the project already has); {kind: 'plugin', name, "
         "url, rationale, display?, bearer_token_env?, bearer_token_keyring?} "
         "stages a plugin proposal exactly like propose_plugin. Each is reviewed "
         "and switched on separately from the project."
@@ -34,6 +36,7 @@ _NEED_SCHEMA = {
         "kind": {"type": "string", "enum": ["tool", "plugin"]},
         "rationale": {"type": "string"},
         "manifest": {"type": "string"},
+        "revises": {"type": "string"},
         "name": {"type": "string"},
         "url": {"type": "string"},
         "display": {"type": "string"},

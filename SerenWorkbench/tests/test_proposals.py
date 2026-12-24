@@ -116,7 +116,7 @@ def test_propose_tool_schema_does_not_leak_the_injected_store(client):
     in _DI_TYPES lands in the schema and the model tries to fill it."""
     t = {x["name"]: x for x in client.get("/tools").json()["tools"]}["propose_tool"]
     params = {p["name"] for p in t["parameters"]}
-    assert params == {"manifest", "rationale", "supersedes"}
+    assert params == {"manifest", "rationale", "supersedes", "revises"}   # revises: tool revisions, 23 Dec 2026
     assert "proposals" not in params
 
 

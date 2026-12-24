@@ -81,6 +81,10 @@ async def get_proposal(request: Request, pid: str):
         # and find a file.
         out["texts"] = store.project_texts(pid)
         out["children"] = [_public(c) for c in store.list() if c.parent == pid]
+    if p.revises:
+        # A tool revision is reviewed against what it replaces: the old
+        # manifest travels with the record, verbatim, beside the new one.
+        out["previous_manifest"] = store.previous_manifest(p)
     return out
 
 
@@ -131,6 +135,9 @@ async def approve_proposal(request: Request, pid: str):
     reg = getattr(request.app.state, "dynamic_registry", None)
     registry = getattr(request.app.state, "tool_registry", None)
 
+    if p.revises:
+        return await _apply_tool_revision(p, reg, registry)
+
     # Seed BEFORE the reload: replace_dynamic decides a new tool's state as
     # it adds it, so marking the names afterwards would leave a window where
     # an approved-but-not-yet-enabled tool was callable.
@@ -161,6 +168,59 @@ async def approve_proposal(request: Request, pid: str):
             "Installed, but the live reloader isn't available — it will appear "
             "(disabled) after a restart."
         ),
+    }
+
+
+async def _apply_tool_revision(p, reg, registry) -> dict:
+    """An approved tool revision: the store has already moved the old manifest
+    out and the reviewed one in. What is left is the second gate.
+
+    A tool the revision ADDS arrives switched off, like any new tool. A tool
+    whose RUNNING changed (its invoke, its parameters, the manifest's
+    configuration) is switched off too, even if it was on: "I read this diff"
+    and "this may run again" are two decisions, exactly as they are for a new
+    tool. A tool that only had its words changed keeps the switch it had.
+    Both are done BEFORE the reload, so there is no moment in which a tool is
+    callable in a shape nobody has switched on.
+    """
+    ch = p.changes or {}
+    added = sorted(ch.get("added") or [])
+    rerun = sorted(c["tool"] for c in (ch.get("changed") or []) if c.get("runs_changed"))
+    reworded = sorted(c["tool"] for c in (ch.get("changed") or []) if not c.get("runs_changed"))
+    removed = sorted(ch.get("removed") or [])
+
+    if registry is not None:
+        registry.seed_disabled(set(added))
+        for name in rerun:
+            registry.disable_tool(name)
+
+    reload_result = None
+    if reg is not None:
+        snap = await reg.reload()
+        reload_result = {"added": snap.added, "removed": snap.removed, "replaced": snap.replaced}
+
+    off = added + rerun
+    parts = []
+    if off:
+        parts.append(f"Switched OFF, yours to enable from the Tool State tab: {', '.join(off)}.")
+    if reworded:
+        parts.append(f"Only their words changed, so they kept their switches: {', '.join(reworded)}.")
+    if removed:
+        parts.append(f"Removed: {', '.join(removed)}.")
+    parts.append(f"The manifest this replaced is kept in the tools folder under superseded/ "
+                 f"(it was {ch.get('replaces_file')}).")
+    return {
+        "ok": True,
+        "proposal": _public(p),
+        "installed_as": p.installed_as,
+        "reload": reload_result,
+        "installed": True,
+        "enabled": False,
+        "revision": {"switched_off": off, "kept_switch": reworded, "removed": removed},
+        "persisted": bool(getattr(registry, "persisted", False)),
+        "next_step": ("Revised. " + " ".join(parts) if reload_result else
+                      "Revised on disk, but the live reloader isn't available - it takes effect after a restart. "
+                      + " ".join(parts)),
     }
 
 

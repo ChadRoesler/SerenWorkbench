@@ -51,6 +51,37 @@ gate, same loop, and two things a tool proposal does not need:
 An approved plugin is one small yaml in <tools_dir>/plugins/, read at startup
 beside the `plugins:` in the config, and plugged in live at approval.
 
+TOOL REVISIONS (23 Dec 2026)
+
+"Approval must never be a way to REPLACE something" left no way to CHANGE a
+tool once it was live: not a new parameter, not a header, not a corrected
+description. The first tool that needed one (a seat key on two web tools)
+could only be changed by somebody editing the installed file by hand, which
+is the one thing this gate exists to make unnecessary. So the rule is now:
+approval never replaces something SILENTLY. A proposal may say `revises`,
+naming the approved tool proposal whose installed manifest it replaces, and
+then:
+
+  - it may reuse that manifest's tool names, and only those. Every other
+    live name, a builtin's, another manifest's, is refused as before.
+  - the record carries the DIFF (`changes`): tools added, removed and
+    changed, and for a changed tool every line that differs, with what RUNS
+    (invoke, parameters, the manifest's configuration) told apart from what
+    is only read (descriptions, display names). The reviewer reads the diff
+    and both manifests; the proposer cannot write the diff, it is computed.
+  - it is a revision of the file as it stood when proposed. If the installed
+    manifest changes before approval, approval is refused: the diff that was
+    read is no longer the diff.
+  - on approval the old file is MOVED to <tools_dir>/superseded/ (which the
+    loader's non-recursive glob never reads) and the reviewed bytes are
+    installed. Nothing is deleted; the old proposal says `revised_by`.
+  - the second gate holds. A tool the revision adds, or whose running
+    changed, is switched OFF by the approval and is the operator's to switch
+    on again. A tool that only had its words changed keeps its switch.
+
+A project's or a project revision's need may carry `revises` too, so the
+change to a project's tools is reviewed with the project it belongs to.
+
 ON DISK, per proposal:
     <proposals_dir>/<id>.yaml   the manifest, byte-for-byte what would be
                                 installed - so approval is literally a move
@@ -123,6 +154,14 @@ class Proposal:
     revision: Optional[Dict[str, Any]] = None
     parent: Optional[str] = None
     for_project: Optional[str] = None
+    # A TOOL REVISION (see the module docstring). `revises`: the approved tool
+    # proposal whose installed manifest this one replaces. `changes`: the
+    # computed diff the reviewer reads. `revised_by`: set on the OLD proposal
+    # when a revision of it is approved; its `installed_as` then points at
+    # where the old manifest was kept.
+    revises: Optional[str] = None
+    changes: Optional[Dict[str, Any]] = None
+    revised_by: Optional[str] = None
     # Filled on read, not stored twice.
     manifest: str = ""
     # Convenience for the reviewer: what each tool would actually DO.
@@ -195,8 +234,11 @@ class ProposalStore:
         supersedes: Optional[str] = None,
         parent: Optional[str] = None,
         for_project: Optional[str] = None,
+        revises: Optional[str] = None,
     ) -> Proposal:
-        """Validate and stage a manifest. Raises ProposalError on refusal."""
+        """Validate and stage a manifest. Raises ProposalError on refusal.
+        revises: the id of an APPROVED tool proposal whose installed manifest
+        this one replaces (TOOL REVISIONS, in the module docstring)."""
         if not manifest_yaml or not manifest_yaml.strip():
             raise ProposalError("manifest is empty - nothing to propose.")
         if len(manifest_yaml) > MAX_MANIFEST_CHARS:
@@ -210,7 +252,42 @@ class ProposalStore:
                 "wanted this for, not just what it does."
             )
 
-        names, effects = self._validate(manifest_yaml, set(self._live_names()))
+        revises = (revises or "").strip() or None
+        taken = set(self._live_names())
+        old = old_text = None
+        if revises:
+            old, _old_path, old_text = self._revisable(revises)
+            waiting = next((q for q in self.list("pending") if q.revises == revises), None)
+            if waiting is not None and waiting.id != supersedes:
+                raise ProposalError(
+                    f"{waiting.id} is already a revision of {revises} awaiting review. "
+                    "One revision of a manifest at a time: wait for it, or have it rejected."
+                )
+            # The one set of live names a revision may reuse: its own.
+            taken -= self._manifest_names(old_text)
+
+        names, effects = self._validate(manifest_yaml, taken)
+
+        changes = None
+        if old is not None:
+            changes = self._tool_changes(old, old_text, manifest_yaml)
+            if not changes["kept"]:
+                raise ProposalError(
+                    f"this manifest shares no tool with {revises} ({', '.join(old.tool_names) or 'no tools'}). "
+                    "That is a new tool, not a revision: propose it without `revises`."
+                )
+            if not (changes["added"] or changes["removed"] or changes["changed"] or changes["manifest"]):
+                raise ProposalError(
+                    f"this manifest changes nothing in {revises}: every tool, parameter and "
+                    "setting reads the same. There is nothing to review."
+                )
+            by_tool = {c["tool"]: c for c in changes["changed"]}
+            for eff in effects:
+                name = eff.get("tool")
+                eff["change"] = ("added" if name in changes["added"]
+                                 else "changed" if name in by_tool else "unchanged")
+                if name in by_tool:
+                    eff["runs_changed"] = bool(by_tool[name]["runs_changed"])
 
         prior = self._prior(supersedes)
         self._refuse_if_closed(names, "tool")
@@ -227,7 +304,11 @@ class ProposalStore:
             manifest=manifest_yaml,
             effects=effects,
             parent=parent,
-            for_project=for_project,
+            # A revision belongs to the project its tools belonged to.
+            for_project=for_project or (old.for_project if old is not None else None),
+            revises=revises,
+            changes=changes,
+            title=(f"revision of {', '.join(old.tool_names) or revises}" if old is not None else ""),
         )
 
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -534,7 +615,8 @@ class ProposalStore:
             for n in needs:
                 if n["kind"] == "tool":
                     c = self.propose(str(n.get("manifest")), str(n.get("rationale")),
-                                     parent=parent, for_project=for_project)
+                                     parent=parent, for_project=for_project,
+                                     revises=(str(n.get("revises")).strip() if n.get("revises") else None))
                     out.append({"proposal": c.id, "kind": "tool", "name": ", ".join(c.tool_names)})
                 else:
                     c = self.propose_plugin(str(n.get("name")), str(n.get("url")), str(n.get("rationale")),
@@ -658,7 +740,10 @@ class ProposalStore:
                 raise ProposalError(
                     f"'{entry.name}' is already the name of a live tool. "
                     "Approval must never replace something that exists - "
-                    "pick a different name."
+                    "pick a different name. (To CHANGE a tool that an approved "
+                    "proposal of yours installed, propose its whole manifest again "
+                    "with `revises` set to that proposal's id: the reviewer is then "
+                    "shown the difference.)"
                 )
             if entry.name in pending:
                 raise ProposalError(
@@ -744,6 +829,216 @@ class ProposalStore:
         ]
         return eff
 
+    # ── Tool revisions ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _parse_manifest(text: str):
+        from .dynamic_tools.manifest_loader import _dict_to_manifest
+        raw = yaml.safe_load(text)
+        return _dict_to_manifest(raw if isinstance(raw, dict) else {})
+
+    def _manifest_names(self, text: str) -> set[str]:
+        try:
+            return {t.name for t in (self._parse_manifest(text).tools or []) if t.name}
+        except Exception:  # noqa: BLE001 - an installed file the loader would skip too
+            return set()
+
+    def _revisable(self, revises: str) -> tuple[Proposal, Path, str]:
+        """The approved tool proposal a revision names, its installed file,
+        and that file's text - or why it cannot be revised."""
+        old = self.get(revises)
+        if old is None:
+            raise ProposalError(f"proposal '{revises}' not found to revise.")
+        if old.kind != "tool":
+            raise ProposalError(
+                f"'{revises}' is a {old.kind} proposal. `revises` is for a tool manifest; "
+                "a project is changed with propose_revision."
+            )
+        if old.revised_by:
+            raise ProposalError(
+                f"'{revises}' was itself revised by {old.revised_by}, which is what is "
+                "installed now. Revise that one."
+            )
+        if old.status != "approved" or not old.installed_as:
+            raise ProposalError(
+                f"'{revises}' is '{old.status}', not an installed tool manifest. `revises` "
+                "changes something that is live; a rejected proposal is answered with `supersedes`."
+            )
+        path = self._tools_dir / old.installed_as
+        if not path.is_file():
+            raise ProposalError(
+                f"the manifest '{revises}' installed ({old.installed_as}) is no longer in the "
+                "tools folder, so there is nothing live to revise. Propose the tools as new."
+            )
+        return old, path, path.read_text(encoding="utf-8")
+
+    @staticmethod
+    def _sha(text: str) -> str:
+        import hashlib
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def _tool_changes(self, old: Proposal, old_text: str, new_text: str) -> Dict[str, Any]:
+        """What a revision changes, computed from the two manifests - never
+        taken from the proposer. Each changed tool lists the lines that differ
+        and says whether any of them is about what RUNS."""
+        a, b = self._parse_manifest(old_text), self._parse_manifest(new_text)
+        at = {t.name: t for t in (a.tools or []) if t.name}
+        bt = {t.name: t for t in (b.tools or []) if t.name}
+
+        def show(v) -> str:
+            return "(none)" if v is None or v == "" else json.dumps(v, ensure_ascii=False)
+
+        # The manifest's own settings reach every tool in it.
+        manifest_lines: List[str] = []
+        runs_all = False
+        ac, bc = a.configuration, b.configuration
+        for f in ("cwd", "base_url", "bearer_token_env", "bearer_token_keyring", "local_config"):
+            x, y = getattr(ac, f, None), getattr(bc, f, None)
+            if x != y:
+                manifest_lines.append(f"configuration.{f}: {show(x)} → {show(y)}")
+                runs_all = True
+        if bool(getattr(ac, "bearer_token", None)) != bool(getattr(bc, "bearer_token", None)) \
+                or getattr(ac, "bearer_token", None) != getattr(bc, "bearer_token", None):
+            # named, never valued
+            manifest_lines.append("configuration.bearer_token: the inline token "
+                                  + ("was added" if not getattr(ac, "bearer_token", None)
+                                     else "was removed" if not getattr(bc, "bearer_token", None) else "changed"))
+            runs_all = True
+        am, bm = a.metadata, b.metadata
+        for f in ("version", "toolbox", "license", "site"):
+            x, y = getattr(am, f, None), getattr(bm, f, None)
+            if x != y:
+                manifest_lines.append(f"metadata.{f}: {show(x)} → {show(y)}")
+
+        changed: List[Dict[str, Any]] = []
+        unchanged: List[str] = []
+        for name in [n for n in bt if n in at]:
+            o, n = at[name], bt[name]
+            lines: List[str] = []
+            runs = False
+            oi, ni = o.invoke, n.invoke
+            for f in ("kind", "argv", "cwd", "timeout_seconds", "base_url", "method", "path", "body_template"):
+                x, y = getattr(oi, f, None), getattr(ni, f, None)
+                if x != y:
+                    lines.append(f"invoke.{f}: {show(x)} → {show(y)}")
+                    runs = True
+            oh, nh = dict(getattr(oi, "headers", None) or {}), dict(getattr(ni, "headers", None) or {})
+            for h in sorted(set(oh) | set(nh)):
+                if h not in oh:
+                    lines.append(f"invoke.headers: + {h}: {show(nh[h])}"); runs = True
+                elif h not in nh:
+                    lines.append(f"invoke.headers: − {h} (was {show(oh[h])})"); runs = True
+                elif oh[h] != nh[h]:
+                    lines.append(f"invoke.headers: {h}: {show(oh[h])} → {show(nh[h])}"); runs = True
+            op = {p.name: p for p in (o.parameters or []) if p.name}
+            np_ = {p.name: p for p in (n.parameters or []) if p.name}
+            for pn in np_:
+                if pn not in op:
+                    q = np_[pn]
+                    bits = [q.type or "string", "required" if q.required else "optional"]
+                    if q.pattern: bits.append(f"pattern {q.pattern}")
+                    if q.enum: bits.append(f"one of {show(q.enum)}")
+                    if q.min is not None or q.max is not None: bits.append(f"range {q.min}..{q.max}")
+                    if q.allow_leading_dash: bits.append("MAY START WITH A DASH")
+                    lines.append(f"+ parameter {pn} ({', '.join(bits)})"); runs = True
+            for pn in op:
+                if pn not in np_:
+                    lines.append(f"− parameter {pn}"); runs = True
+                    continue
+                x, y = op[pn], np_[pn]
+                for f in ("type", "required", "default", "min", "max", "pattern", "enum", "allow_leading_dash"):
+                    if getattr(x, f, None) != getattr(y, f, None):
+                        lines.append(f"parameter {pn}: {f} {show(getattr(x, f, None))} → {show(getattr(y, f, None))}")
+                        runs = True
+                if (x.description or "").strip() != (y.description or "").strip():
+                    lines.append(f"parameter {pn}: description reworded")
+            if (o.test or None) != (n.test or None):
+                lines.append(f"test: {show(o.test)} → {show(n.test)}"); runs = True
+            if " ".join((o.description or "").split()) != " ".join((n.description or "").split()):
+                lines.append("description reworded")
+            for f in ("display_name", "toolbox"):
+                if getattr(o, f, None) != getattr(n, f, None):
+                    lines.append(f"{f}: {show(getattr(o, f, None))} → {show(getattr(n, f, None))}")
+            if runs_all:
+                runs = True
+                lines.append("the manifest's configuration changed, and it applies to this tool")
+            if lines:
+                changed.append({"tool": name, "runs_changed": runs, "lines": lines})
+            else:
+                unchanged.append(name)
+
+        return {
+            "revises": old.id,
+            "replaces_file": old.installed_as,
+            "base_sha256": self._sha(old_text),
+            "added": [n for n in bt if n not in at],
+            "removed": [n for n in at if n not in bt],
+            "changed": changed,
+            "unchanged": unchanged,
+            "kept": [n for n in bt if n in at],
+            "manifest": manifest_lines,
+        }
+
+    def previous_manifest(self, p: Proposal) -> str:
+        """For the reviewer of a tool revision: the manifest it replaces, as
+        installed now (or as kept, once the revision has been approved)."""
+        if not p.revises:
+            return ""
+        old = self.get(p.revises)
+        if old is None or not old.installed_as:
+            return ""
+        f = self._tools_dir / old.installed_as
+        try:
+            return f.read_text(encoding="utf-8") if f.is_file() else ""
+        except OSError:
+            return ""
+
+    def _approve_tool_revision(self, p: Proposal) -> Proposal:
+        ch = p.changes or {}
+        try:
+            old, old_path, old_text = self._revisable(str(p.revises))
+        except ProposalError as ex:
+            raise ProposalError(f"can't approve: {ex}")
+        # The reviewer read a diff against the file as it stood. If the file
+        # moved since, what they read is not what approving would do.
+        if self._sha(old_text) != ch.get("base_sha256"):
+            raise ProposalError(
+                f"can't approve: {old.installed_as} changed after this revision was "
+                "proposed, so the difference you read is no longer the difference. "
+                "Reject it and have the proposer revise against what is installed now."
+            )
+        # RE-CHECK the names, as for any tool: only this manifest's own may be reused.
+        mine = self._manifest_names(old_text)
+        live = set(self._live_names())
+        clash = [n for n in p.tool_names if n in live and n not in mine]
+        if clash:
+            raise ProposalError(
+                f"can't approve: {', '.join(clash)} became a live tool while this "
+                "revision was in review. Reject it and have the proposer rename."
+            )
+        dest = self._tools_dir / f"proposed-{p.id}.yaml"
+        if dest.exists():
+            raise ProposalError(f"{dest.name} already exists in the tools dir.")
+        kept_dir = self._tools_dir / "superseded"
+        kept_dir.mkdir(parents=True, exist_ok=True)
+        kept = kept_dir / f"{old_path.stem}.{int(time.time())}.yaml"
+        # The old manifest is MOVED, not deleted, to a folder the loader's
+        # non-recursive glob never reads; then the reviewed bytes are MOVED in.
+        shutil.move(str(old_path), str(kept))
+        try:
+            shutil.move(str(self._dir / f"{p.id}.yaml"), str(dest))
+        except Exception:
+            shutil.move(str(kept), str(old_path))      # leave what was live, live
+            raise
+        p.status = "approved"
+        p.reviewed_at = time.time()
+        p.installed_as = dest.name
+        self._write_record(p)
+        old.revised_by = p.id
+        old.installed_as = f"{kept_dir.name}/{kept.name}"
+        self._write_record(old)
+        return p
+
     # ── Review ─────────────────────────────────────────────────────────
 
     def approve(self, pid: str) -> Proposal:
@@ -754,6 +1049,8 @@ class ProposalStore:
             return self._approve_project(p)
         if p.kind == "revision":
             return self._approve_revision(p)
+        if p.revises:
+            return self._approve_tool_revision(p)
 
         # RE-CHECK the collision. A proposal can sit in review for days while
         # the live surface moves under it - a reload could have added the very

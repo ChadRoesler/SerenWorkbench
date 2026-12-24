@@ -45,7 +45,16 @@ PROPOSE_TOOL_DEF = {
         "The rationale matters as much as the manifest. Say what you were "
         "trying to do and what you tried first. If it comes back rejected you "
         "get the critique, and you can revise and propose again citing "
-        "supersedes — that's the expected loop, not a failure state."
+        "supersedes — that's the expected loop, not a failure state.\n"
+        "\n"
+        "To CHANGE a tool that is already live (a new parameter, a header, a "
+        "corrected description), propose its WHOLE manifest again and set "
+        "`revises` to the id of the approved proposal that installed it "
+        "(list_my_proposals shows it). You may reuse that manifest's tool "
+        "names and no others. The reviewer is shown the difference, computed "
+        "from the two manifests, not written by you. On approval the old "
+        "manifest is kept, and any tool you added or whose running changed is "
+        "switched off until the operator turns it on again."
     ),
     "input_schema": {
         "type": "object",
@@ -72,6 +81,16 @@ PROPOSE_TOOL_DEF = {
                     "Optional. The id of a rejected proposal this one revises, "
                     "so the reviewer can see the chain and your response to "
                     "their critique."
+                ),
+            },
+            "revises": {
+                "type": "string",
+                "description": (
+                    "Optional. The id of an APPROVED tool proposal whose installed "
+                    "manifest this one replaces. Only then may the manifest reuse "
+                    "tool names that are live, and only that manifest's. Not the "
+                    "same as supersedes: supersedes answers a rejection, revises "
+                    "changes something that is running."
                 ),
             },
         },
@@ -185,6 +204,7 @@ async def propose_tool(
     manifest: str,
     rationale: str,
     supersedes: Optional[str] = None,
+    revises: Optional[str] = None,
     proposals: ProposalStore = None,
     **kwargs,
 ) -> str:
@@ -195,13 +215,13 @@ async def propose_tool(
         )
 
     try:
-        p = proposals.propose(manifest, rationale, supersedes)
+        p = proposals.propose(manifest, rationale, supersedes, revises=revises)
     except ProposalError as ex:
         return _err(str(ex), "Fix the manifest and propose again.")
     except Exception as ex:  # noqa: BLE001
         return _err(f"could not stage the proposal: {ex}", "")
 
-    return json.dumps({
+    out = {
         "ok": True,
         "proposal_id": p.id,
         "status": p.status,
@@ -214,7 +234,33 @@ async def propose_tool(
             "with list_my_proposals; if it's rejected you'll get a critique to "
             "revise against."
         ),
-    }, indent=2)
+    }
+    if p.revises:
+        out["revises"] = p.revises
+        out["changes"] = _changes_brief(p.changes)
+        out["what_happens_next"] = (
+            "The revised manifest is staged where nothing loads it; the installed one "
+            "is untouched and keeps running. The operator is shown the difference above "
+            "(computed from the two manifests) beside both files. On approval the old "
+            "manifest is kept, and every tool you added or whose running changed is "
+            "switched off until the operator turns it on. Check back with "
+            "list_my_proposals."
+        )
+    return json.dumps(out, indent=2)
+
+
+def _changes_brief(ch) -> dict:
+    """A tool revision's diff as the proposer reads it back: the same lines
+    the reviewer sees, without the bookkeeping."""
+    ch = ch or {}
+    return {
+        "added": ch.get("added") or [],
+        "removed": ch.get("removed") or [],
+        "changed": [{"tool": c.get("tool"), "runs_changed": bool(c.get("runs_changed")),
+                     "lines": c.get("lines") or []} for c in (ch.get("changed") or [])],
+        "unchanged": ch.get("unchanged") or [],
+        "manifest": ch.get("manifest") or [],
+    }
 
 
 async def propose_plugin(
@@ -281,6 +327,8 @@ async def list_my_proposals(
                 **({"project": p.project} if p.project else {}),
                 **({"revision": p.revision} if p.revision else {}),
                 **({"parent": p.parent, "for_project": p.for_project} if p.parent else {}),
+                **({"revises": p.revises, "changes": _changes_brief(p.changes)} if p.revises else {}),
+                **({"revised_by": p.revised_by} if p.revised_by else {}),
                 "title": p.title,
                 "rationale": p.rationale,
                 "attempt": p.attempt,

@@ -150,14 +150,62 @@ Proposals are validated through the **same parser the loader uses**, so
 queue:
 
 - **A name that collides** with a builtin, a live tool, or another pending
-  proposal. Approval must never be a way to *replace* something. This is
-  re-checked at approve time too, because the live surface can move while a
-  proposal sits in review.
+  proposal. Approval must never be a way to *replace* something silently.
+  This is re-checked at approve time too, because the live surface can move
+  while a proposal sits in review. (Changing a live tool on purpose is a
+  *revision*: see below.)
 - **A remote `from:` import.** The reviewed content would live on another
   host and could change after approval — you'd be reviewing a pointer.
 - **A missing description**, a malformed name, an unknown `invoke.kind`, a
   `process` with no argv, a `web` with no path, or YAML that doesn't parse.
 - **A missing rationale.** You need to know what it was *for*.
+
+## A tool revision
+
+A tool that is live sometimes has to change: a new parameter, a header, a
+corrected description. Until 23 Dec 2026 the only way was to edit the
+installed file by hand, because a proposal that named a live tool was
+refused outright. A proposal can now say **`revises`**, naming the approved
+tool proposal whose installed manifest it replaces. It is the whole new
+manifest, not a patch.
+
+What that buys the model, and what it does not:
+
+- It may reuse **that manifest's** tool names. Any other live name, a
+  builtin's or another manifest's, is refused exactly as before.
+- It must share at least one tool with what it revises, and it must change
+  something. One revision of a manifest waits at a time.
+- Only an *installed* tool manifest can be revised. A rejected proposal is
+  answered with `supersedes`, as ever; the two can be used together to
+  answer a rejected revision.
+
+What you are shown:
+
+- **The difference, computed by the Workbench** from the two manifests. The
+  proposer cannot write it. Tools added and removed, and for each changed
+  tool the lines that differ, marked **runs differently** (its `invoke`, its
+  parameters, the manifest's `configuration`) or **words only**
+  (descriptions, display names).
+- **Both manifests, verbatim**, under "show what it would run".
+
+What approving does:
+
+- The old manifest is **moved** to `<tools_dir>/superseded/`, which nothing
+  loads, and the reviewed file is installed. Nothing is deleted. The old
+  proposal's record says `revised_by`.
+- **The second gate holds.** A tool the revision adds arrives switched off.
+  A tool that *runs differently* is switched off even if it was on, and is
+  yours to enable again from the Tool State tab. A tool that only had its
+  words changed keeps the switch it had.
+- If the installed file was changed after the revision was proposed,
+  approval is **refused**: the difference you read is no longer the
+  difference. Reject it and have it revised against what is installed.
+
+A project's need may carry `revises` too (`{kind: tool, manifest,
+rationale, revises}`), in `propose_project` or `propose_revision`, so a
+change to a project's tools is reviewed with the project it belongs to.
+Agreeing to the project's revision does not install the tool revision; that
+is its own card and its own approval.
 
 ## A proposed plugin
 

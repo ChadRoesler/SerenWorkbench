@@ -404,7 +404,8 @@ function renderProposals() {
   // in the list, so the family reads as one thing; on its own otherwise.
   const shownIds = new Set(PROPOSALS.map(p => p.id));
   const top = PROPOSALS.filter(p => !(p.parent && shownIds.has(p.parent)))
-                       .filter(p => !kind || (p.kind || "tool") === kind);
+                       // a tool revision is a tool proposal, and it is also a revision
+                       .filter(p => !kind || (p.kind || "tool") === kind || (kind === "revision" && p.revises));
   if (top.length === 0) {
     body.innerHTML = `<div class="empty">nothing of that kind here</div>`;
     return;
@@ -428,7 +429,9 @@ function proposalCardHtml(p, nested = false) {
   const cls = { pending: "kind", approved: "ok", rejected: "err",
                 superseded: "disabled" }[p.status] || "kind";
   const kind = p.kind || "tool";
-  const kindBadge = kind !== "tool" ? `<span class="badge kind">${escapeHtml(kind)}</span>` : "";
+  const kindBadge = kind !== "tool" ? `<span class="badge kind">${escapeHtml(kind)}</span>`
+                  : p.revises ? `<span class="badge kind">tool revision</span>` : "";
+  const revised = p.revised_by ? `<span class="badge disabled">revised by ${escapeHtml(p.revised_by)}</span>` : "";
   const family = p.for_project && !nested
     ? `<span class="badge disabled">for ${escapeHtml(p.for_project)}</span>` : "";
   const attempt = p.attempt > 1 ? `<span class="badge kind">attempt ${p.attempt}</span>` : "";
@@ -438,6 +441,7 @@ function proposalCardHtml(p, nested = false) {
          ${escapeHtml(p.critique)}</div>` : "";
   const approveLabel = kind === "project" ? "approve → agree to the plan and limits"
                      : kind === "revision" ? "approve → apply this change"
+                     : p.revises ? "approve → replace the installed manifest (new and changed tools off)"
                      : "approve → install (disabled)";
   const controls = p.status === "pending" ? `
       <div class="prop-actions">
@@ -449,14 +453,15 @@ function proposalCardHtml(p, nested = false) {
   const planBtn = (kind === "project" || kind === "revision")
     ? `<button data-plan="${escapeHtml(p.id)}">read the plan</button>` : "";
   const contract = kind === "project" ? projectSummaryHtml(p.project || {})
-                 : kind === "revision" ? revisionSummaryHtml(p.revision || {}) : "";
+                 : kind === "revision" ? revisionSummaryHtml(p.revision || {})
+                 : p.revises ? toolRevisionSummaryHtml(p) : "";
   return `
     <div class="tool-card prop-card${nested ? " prop-nested" : ""}" id="card-${escapeHtml(p.id)}">
       <div class="card-head prop-head">
         <span class="caret seren-chev"></span>
         <span class="name">${escapeHtml(p.title || (p.tool_names || []).join(", ") || "(unnamed)")}</span>
         <span class="badge ${cls}">${escapeHtml(p.status)}</span>
-        ${kindBadge}${family}${attempt}${final}
+        ${kindBadge}${revised}${family}${attempt}${final}
         <span class="src">${escapeHtml(p.id)}</span>
       </div>
       <div class="card-body">
@@ -510,6 +515,32 @@ function revisionSummaryHtml(rv) {
     <div><span class="label">changes:</span> ${rows.length
       ? `<ul class="grant-list">${rows.map(r => `<li>${r}</li>`).join("")}</ul>`
       : `<span class="ptype">nothing - a revision that changes nothing</span>`}</div>
+  </div>`;
+}
+
+// A tool revision: what it does to a manifest that is live. The lines are
+// computed by the Workbench from the two manifests, never written by the
+// proposer. "runs" is the loud one: the tool will be switched off on approval.
+function toolRevisionSummaryHtml(p) {
+  const ch = p.changes || {};
+  const rows = [];
+  (ch.manifest || []).forEach(l => rows.push(`<span class="badge kind">manifest</span> <code>${escapeHtml(l)}</code>`));
+  (ch.added || []).forEach(n => rows.push(`<span class="badge ok">+ tool</span> <code>${escapeHtml(n)}</code> <span class="ptype">new: arrives switched off</span>`));
+  (ch.removed || []).forEach(n => rows.push(`<span class="badge err">− tool</span> <code>${escapeHtml(n)}</code> <span class="ptype">will no longer exist</span>`));
+  (ch.changed || []).forEach(c => rows.push(
+    `<span class="badge ${c.runs_changed ? "err" : "disabled"}">${c.runs_changed ? "runs differently" : "words only"}</span>
+     <code>${escapeHtml(c.tool)}</code>
+     <span class="ptype">${c.runs_changed ? "will be switched off on approval" : "keeps its switch"}</span>
+     <ul class="grant-list">${(c.lines || []).map(l => `<li><code>${escapeHtml(l)}</code></li>`).join("")}</ul>`));
+  const same = (ch.unchanged || []).length
+    ? `<div><span class="label">unchanged:</span> ${(ch.unchanged || []).map(n => `<code>${escapeHtml(n)}</code>`).join(", ")}</div>` : "";
+  return `<div class="grants">
+    <div><span class="label">replaces:</span> <code>${escapeHtml(ch.replaces_file || "")}</code>
+      <span class="ptype">from ${escapeHtml(p.revises || "")}; kept under superseded/ on approval</span></div>
+    <div><span class="label">changes:</span> ${rows.length
+      ? `<ul class="grant-list">${rows.map(r => `<li>${r}</li>`).join("")}</ul>`
+      : `<span class="ptype">nothing</span>`}</div>
+    ${same}
   </div>`;
 }
 
@@ -606,15 +637,21 @@ async function loadDetail(pid) {
                            : `<span class="badge disabled">unconstrained</span>`}</li>`).join("");
       return `<div class="effect">
         <div class="eff-head"><strong>${escapeHtml(e.tool)}</strong>
-          <span class="badge kind">${escapeHtml(e.kind)}</span></div>
+          <span class="badge kind">${escapeHtml(e.kind)}</span>
+          ${e.change ? `<span class="badge ${e.change === "unchanged" ? "disabled" : e.change === "added" || e.runs_changed ? "err" : "kind"}">${
+              escapeHtml(e.change === "changed" ? (e.runs_changed ? "changed: runs differently" : "changed: words only") : e.change)}</span>` : ""}</div>
         ${what}${loud}
         ${params ? `<ul class="eff-params">${params}</ul>`
                  : `<div class="no-params">no parameters</div>`}
       </div>`;
     }).join("");
+    // A revision is read against what it replaces: both files, verbatim.
+    const previous = p.revises ? `
+      <details class="manifest"><summary>the manifest it replaces (${escapeHtml(p.revises)})</summary>
+        <pre>${escapeHtml(p.previous_manifest || "(no longer readable)")}</pre></details>` : "";
     host.innerHTML = `${effects}
-      <details class="manifest"><summary>full manifest</summary>
-        <pre>${escapeHtml(p.manifest || "")}</pre></details>`;
+      <details class="manifest"><summary>${p.revises ? "the revised manifest, in full" : "full manifest"}</summary>
+        <pre>${escapeHtml(p.manifest || "")}</pre></details>${previous}`;
   } catch (e) { showError(host, e); }
 }
 
