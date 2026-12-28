@@ -416,5 +416,7 @@ def create_app(config: Optional[WorkbenchConfig] = None) -> FastAPI:
     app.include_router(logs_routes.router)
     app.include_router(gallery_routes.router)
     app.include_router(pages_routes.router)
+    from .routes import waiting as waiting_routes
+    app.include_router(waiting_routes.router)
 
     return app
